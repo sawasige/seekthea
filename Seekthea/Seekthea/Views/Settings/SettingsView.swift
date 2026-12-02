@@ -273,6 +273,8 @@ struct SettingsView: View {
             for domain in domains {
                 domain.isRejected = false
                 domain.isSuggested = true
+                // 提案中のドメインは lastSeenAt から 30 日で削除されるので、復元した時点を起点にする
+                domain.lastSeenAt = Date()
             }
             try? modelContext.save()
         }

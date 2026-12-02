@@ -78,11 +78,27 @@ actor GoogleNewsDiscovery {
 
         try? context.save()
 
+        pruneStaleDomains(context: context)
+
         // RSS検出して提案（1件ずつ保存）
         await detectFeedsForCandidates(context: context, presetFeedURLs: presetFeedURLs, onProgress: onProgress)
     }
 
     // MARK: - Private
+
+    /// Google ニュースに長く出てこないドメインを削除する。
+    /// 削除しないと、一度でも見かけたドメインが永遠に残り、RSS 検出の対象も増え続ける。
+    /// - 提案もスキップもしていないドメイン: 最後に見かけてから 30 日
+    /// - 提案中のドメイン: 提案してから 30 日（提案中は lastSeenAt を更新しないので、提案した時点の日時になっている）
+    /// スキップ・登録したドメイン（isRejected）は、ユーザーの判断の記録なので残す
+    private func pruneStaleDomains(context: ModelContext) {
+        guard let cutoff = Calendar.current.date(byAdding: .day, value: -Self.retentionDays, to: Date()) else { return }
+        let predicate = #Predicate<DiscoveredDomain> { !$0.isRejected && $0.lastSeenAt < cutoff }
+        try? context.delete(model: DiscoveredDomain.self, where: predicate)
+        try? context.save()
+    }
+
+    private static let retentionDays = 30
 
     private func extractDomain(from url: URL) -> String? {
         guard let host = url.host() else { return nil }
