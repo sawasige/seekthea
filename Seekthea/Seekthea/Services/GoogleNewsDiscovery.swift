@@ -30,7 +30,7 @@ actor GoogleNewsDiscovery {
         var discoveredDomains: [String: Int] = [:]
 
         for (index, feed) in Self.discoveryFeeds.enumerated() {
-            onProgress?("\(feed.name)のトレンドを確認中... (\(index + 1)/\(Self.discoveryFeeds.count))")
+            onProgress?("話題のサイトを収集中... (\(index + 1)/\(Self.discoveryFeeds.count))")
             guard let (data, _) = try? await URLSession.shared.data(from: feed.url) else { continue }
             let parser = FeedParser(data: data)
             guard case .success(.rss(let rssFeed)) = parser.parse() else { continue }
@@ -77,7 +77,6 @@ actor GoogleNewsDiscovery {
         }
 
         try? context.save()
-        onProgress?("\(discoveredDomains.count)件のドメインからRSSを検出中...")
 
         // RSS検出して提案（1件ずつ保存）
         await detectFeedsForCandidates(context: context, presetFeedURLs: presetFeedURLs, onProgress: onProgress)
@@ -104,7 +103,8 @@ actor GoogleNewsDiscovery {
         }
         var suggestedFeedURLs = Set<URL>()
         if let existingSuggested = try? context.fetch(FetchDescriptor(predicate: suggestedPredicate)) {
-            for d in existingSuggested {
+            for (index, d) in existingSuggested.enumerated() {
+                onProgress?("提案中のソースを確認中... (\(index + 1)/\(existingSuggested.count))")
                 guard let feedURL = d.detectedFeedURL else {
                     d.isSuggested = false
                     continue
@@ -147,7 +147,7 @@ actor GoogleNewsDiscovery {
 
         var found = 0
         for (index, candidate) in candidates.enumerated() {
-            onProgress?("RSS検出中... (\(index + 1)/\(candidates.count))\(found > 0 ? " \(found)件発見" : "")")
+            onProgress?("新しいソースを検索中... (\(index + 1)/\(candidates.count))\(found > 0 ? " \(found)件発見" : "")")
             candidate.lastDetectAttemptAt = Date()
             guard let siteURL = URL(string: "https://\(candidate.domain)") else { continue }
             if let feedURL = await RSSDetector.detectFeed(from: siteURL) {
