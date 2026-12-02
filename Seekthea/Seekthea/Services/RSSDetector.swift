@@ -2,6 +2,15 @@ import Foundation
 import FeedKit
 
 struct RSSDetector {
+    /// 応答しないサイトで長く待たないよう、通信の待ち時間に上限を付けたセッション。
+    /// URLSession.shared の既定は 60 秒で、検出（HTML＋よくあるパス）だけで 2 分待つサイトがあった
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 10
+        config.timeoutIntervalForResource = 20
+        return URLSession(configuration: config)
+    }()
+
     /// サイトURLからRSSフィードを自動検出
     static func detectFeed(from siteURL: URL) async -> URL? {
         // 1. HTMLから<link rel="alternate">を探す
@@ -17,7 +26,7 @@ struct RSSDetector {
     static func articleTitles(from url: URL, limit: Int = 3) async -> [String] {
         var request = URLRequest(url: url, timeoutInterval: 5)
         request.cachePolicy = .returnCacheDataElseLoad
-        guard let (data, _) = try? await URLSession.shared.data(for: request) else { return [] }
+        guard let (data, _) = try? await session.data(for: request) else { return [] }
         let parser = FeedKit.FeedParser(data: data)
         guard case .success(let feed) = parser.parse() else { return [] }
         let titles: [String]
@@ -46,7 +55,7 @@ struct RSSDetector {
 
     /// フィードURLからタイトルとサイトURLを取得（RSSでなければnil）
     static func feedMetadata(from url: URL) async -> FeedMetadata? {
-        guard let (data, _) = try? await URLSession.shared.data(from: url) else { return nil }
+        guard let (data, _) = try? await session.data(from: url) else { return nil }
         let parser = FeedKit.FeedParser(data: data)
         guard case .success(let feed) = parser.parse() else { return nil }
 
@@ -84,7 +93,7 @@ struct RSSDetector {
     // MARK: - Private
 
     private static func detectFromHTML(_ url: URL) async -> URL? {
-        guard let (data, _) = try? await URLSession.shared.data(from: url),
+        guard let (data, _) = try? await session.data(from: url),
               let html = String(data: data, encoding: .utf8) else { return nil }
 
         let patterns = [

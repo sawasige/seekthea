@@ -102,31 +102,40 @@ actor GoogleNewsDiscovery {
             $0.isSuggested && !$0.isRejected
         }
         var suggestedFeedURLs = Set<URL>()
-        if let existingSuggested = try? context.fetch(FetchDescriptor(predicate: suggestedPredicate)) {
-            for (index, d) in existingSuggested.enumerated() {
-                onProgress?("提案中のソースを確認中... (\(index + 1)/\(existingSuggested.count))")
-                guard let feedURL = d.detectedFeedURL else {
-                    d.isSuggested = false
-                    continue
-                }
-                if knownFeedURLs.contains(feedURL) {
-                    d.isSuggested = false
-                    continue
-                }
-                // 空フィードと確定したらリセットして再 detect 対象に戻す
-                // (例: WordPress のコメントフィードが拾われていたケース)
-                // ネットワークエラーで metadata=nil の場合は判断保留
-                if let metadata = await RSSDetector.feedMetadata(from: feedURL),
-                   metadata.itemCount == 0 {
-                    d.isSuggested = false
-                    d.detectedFeedURL = nil
-                    d.feedTitle = nil
-                    d.lastDetectAttemptAt = nil
-                    continue
-                }
-                suggestedFeedURLs.insert(feedURL)
+        let existingSuggested = (try? context.fetch(FetchDescriptor(predicate: suggestedPredicate))) ?? []
+        var toVerify: [(index: Int, feedURL: URL)] = []
+        for (index, d) in existingSuggested.enumerated() {
+            guard let feedURL = d.detectedFeedURL else {
+                d.isSuggested = false
+                continue
+            }
+            if knownFeedURLs.contains(feedURL) {
+                d.isSuggested = false
+                continue
+            }
+            toVerify.append((index, feedURL))
+        }
+        // 通信は並行して行い、結果の反映はこの actor 上で行う（モデルは actor の外に出さない）
+        await forEachConcurrently(toVerify, limit: Self.concurrencyLimit) { item in
+            // ネットワークエラーで metadata=nil の場合は判断保留（false）
+            let isEmpty = await RSSDetector.feedMetadata(from: item.feedURL)?.itemCount == 0
+            return (item, isEmpty)
+        } onResult: { done, result in
+            onProgress?("提案中のソースを確認中... (\(done)/\(toVerify.count))")
+            let (item, isEmpty) = result
+            // 空フィードと確定したらリセットして再 detect 対象に戻す
+            // (例: WordPress のコメントフィードが拾われていたケース)
+            if isEmpty {
+                let d = existingSuggested[item.index]
+                d.isSuggested = false
+                d.detectedFeedURL = nil
+                d.feedTitle = nil
+                d.lastDetectAttemptAt = nil
+            } else {
+                suggestedFeedURLs.insert(item.feedURL)
             }
         }
+        try? context.save()
 
         // detect リトライ間隔（前回試行から 7 日経たないと再試行しない）
         let detectRetryCutoff = Calendar.current.date(byAdding: .day, value: -7, to: Date()) ?? .distantPast
@@ -144,34 +153,62 @@ actor GoogleNewsDiscovery {
                 && ($0.lastDetectAttemptAt ?? distantPast) < detectRetryCutoff
         }
         guard let candidates = try? context.fetch(FetchDescriptor(predicate: predicate)) else { return }
+        let domains = candidates.map(\.domain)
+        let known = knownFeedURLs
 
         var found = 0
-        for (index, candidate) in candidates.enumerated() {
-            onProgress?("新しいソースを検索中... (\(index + 1)/\(candidates.count))\(found > 0 ? " \(found)件発見" : "")")
+        await forEachConcurrently(Array(domains.indices), limit: Self.concurrencyLimit) { index -> (Int, (URL, RSSDetector.FeedMetadata)?) in
+            guard let siteURL = URL(string: "https://\(domains[index])"),
+                  let feedURL = await RSSDetector.detectFeed(from: siteURL),
+                  !known.contains(feedURL),
+                  let metadata = await RSSDetector.feedMetadata(from: feedURL) else { return (index, nil) }
+            return (index, (feedURL, metadata))
+        } onResult: { done, result in
+            let (index, detected) = result
+            let candidate = candidates[index]
+            // 結果に関係なく試行日時を記録する（7日間は再試行しない）
             candidate.lastDetectAttemptAt = Date()
-            guard let siteURL = URL(string: "https://\(candidate.domain)") else { continue }
-            if let feedURL = await RSSDetector.detectFeed(from: siteURL) {
-                // 既知 feedURL（登録済み or プリセット）と一致したら候補から外す
-                if knownFeedURLs.contains(feedURL) {
-                    continue
-                }
-                // 発見内で同じ feedURL が既に suggested 済みならスキップ
-                if suggestedFeedURLs.contains(feedURL) {
-                    continue
-                }
-                // 記事が 0 件のフィード（lmaga.jp, mantan-web.jp 等）は提案しない
-                // lastDetectAttemptAt は既に記録済みなので 7日間は再試行されない
-                guard let metadata = await RSSDetector.feedMetadata(from: feedURL),
-                      metadata.itemCount > 0 else {
-                    continue
-                }
-                candidate.detectedFeedURL = feedURL
-                candidate.feedTitle = metadata.title
-                candidate.isSuggested = true
-                suggestedFeedURLs.insert(feedURL)
-                found += 1
+            defer {
+                onProgress?("新しいソースを検索中... (\(done)/\(candidates.count))\(found > 0 ? " \(found)件発見" : "")")
+                try? context.save()
             }
-            try? context.save()
+            guard let (feedURL, metadata) = detected else { return }
+            // 発見内で同じ feedURL が既に suggested 済みならスキップ
+            // 記事が 0 件のフィード（lmaga.jp, mantan-web.jp 等）は提案しない
+            guard !suggestedFeedURLs.contains(feedURL), metadata.itemCount > 0 else { return }
+            candidate.detectedFeedURL = feedURL
+            candidate.feedTitle = metadata.title
+            candidate.isSuggested = true
+            suggestedFeedURLs.insert(feedURL)
+            found += 1
+        }
+    }
+
+    /// 同時に処理する件数。サイトごとの通信待ちを重ねて、全体の待ち時間を短くする
+    private static let concurrencyLimit = 8
+
+    /// items の各要素に work を最大 limit 件ずつ並行して実行し、終わった順に onResult を呼ぶ。
+    /// onResult はこの actor 上で実行されるので、SwiftData のモデルを触ってよい
+    private func forEachConcurrently<Item: Sendable, Result: Sendable>(
+        _ items: [Item],
+        limit: Int,
+        work: @escaping @Sendable (Item) async -> Result,
+        onResult: (_ done: Int, Result) -> Void
+    ) async {
+        await withTaskGroup(of: Result.self) { group in
+            var iterator = items.makeIterator()
+            for _ in 0..<limit {
+                guard let item = iterator.next() else { break }
+                group.addTask { await work(item) }
+            }
+            var done = 0
+            for await result in group {
+                done += 1
+                onResult(done, result)
+                if let item = iterator.next() {
+                    group.addTask { await work(item) }
+                }
+            }
         }
     }
 
