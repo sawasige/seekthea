@@ -1471,8 +1471,6 @@ private struct FeedFloatingFooter: View {
         }
         .padding(.horizontal, 24)
         .padding(.bottom, 8)
-        // Safari のように SafeArea の中（home indicator 領域）まで入り込ませる
-        .ignoresSafeArea(.container, edges: .bottom)
     }
 
 }
