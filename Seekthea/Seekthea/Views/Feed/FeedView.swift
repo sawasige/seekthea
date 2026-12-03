@@ -372,9 +372,7 @@ struct FeedView: View {
         return [GridItem(.adaptive(minimum: 280, maximum: 400), spacing: 16)]
         #else
         if useCompactLayout {
-            let isPhone = UIDevice.current.userInterfaceIdiom == .phone
-            if isPhone {
-                let count = verticalSizeClass == .compact ? 3 : 2
+            if let count = fixedCompactColumnCount {
                 return Array(repeating: GridItem(.flexible(), spacing: 8), count: count)
             } else {
                 return [GridItem(.adaptive(minimum: 170, maximum: 240), spacing: 8)]
@@ -1013,12 +1011,7 @@ struct FeedView: View {
         return adaptiveColumnCount(minimum: 280, spacing: 16)
         #else
         if useCompactLayout {
-            let isPhone = UIDevice.current.userInterfaceIdiom == .phone
-            if isPhone {
-                return verticalSizeClass == .compact ? 3 : 2
-            } else {
-                return adaptiveColumnCount(minimum: 170, spacing: 8)
-            }
+            return fixedCompactColumnCount ?? adaptiveColumnCount(minimum: 170, spacing: 8)
         }
         if horizontalSizeClass == .regular {
             return adaptiveColumnCount(minimum: 260, spacing: 12)
@@ -1026,6 +1019,18 @@ struct FeedView: View {
         return 1
         #endif
     }
+
+    #if !os(macOS)
+    /// コンパクト表示で列の数を固定する場合の列数。iPhone の狭い画面だけ固定し、縦向き 2 列・横向き 3 列にする。
+    /// 開いた iPhone Duo のように iPhone でも縦横とも regular（縦長で幅が広い）のときは nil を返し、
+    /// iPad と同じく画面の幅に合わせて列の数を決める
+    private var fixedCompactColumnCount: Int? {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
+        if verticalSizeClass == .compact { return 3 }
+        if horizontalSizeClass == .compact { return 2 }
+        return nil
+    }
+    #endif
 
     private func adaptiveColumnCount(minimum: CGFloat, spacing: CGFloat) -> Int {
         guard gridWidth > 0 else { return 1 }
